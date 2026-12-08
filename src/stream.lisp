@@ -69,9 +69,9 @@ signal LLM-INCOMPLETE-RESPONSE with it; USE-PARTIAL-RESPONSE returns it."
 (defun %emit-part (on-part part)
   "Call the caller's ON-PART with PART, when both are given. A condition
 ON-PART signals stays the caller's: it is not this backend's transport, so it
-is never translated (*%OPENAI-TRANSPORT-SCOPE*, src/errors.lisp)."
+is never translated (WITHOUT-TRANSPORT-ERRORS, llm-protocol/http)."
   (when (and on-part part)
-    (let ((*%openai-transport-scope* nil))
+    (without-transport-errors
       (funcall on-part part))))
 
 (defun %chat-chunk-p (obj)
@@ -157,7 +157,23 @@ LLM-HTTP-ERROR through %DECODE, with the Retry-After and MODEL."
                :retry-after retry-after :model model))
     body))
 
-(defun %apply-chat-chunk (obj text thinking tools on-part)
+(defun %write-content (splitter content text thinking on-part)
+  "CONTENT (a delta) into the TEXT / THINKING accumulators and ON-PART. With a
+SPLITTER, inline <think> tags are split out (src/think-tags.lisp)."
+  (if splitter
+      (dolist (piece (%think-feed splitter content))
+        (%write-piece piece text thinking on-part))
+      (%write-piece (cons :text content) text thinking on-part)))
+
+(defun %write-piece (piece text thinking on-part)
+  (destructuring-bind (kind . s) piece
+    (ecase kind
+      (:text (write-string s text)
+       (%emit-part on-part (make-llm-text-part :text s)))
+      (:thinking (write-string s thinking)
+       (%emit-part on-part (make-llm-thinking-part :text s))))))
+
+(defun %apply-chat-chunk (obj text thinking tools on-part &optional splitter)
   "Apply one chat.completion.chunk. → (values finish usage model)"
   (let ((finish nil)
         (usage nil)
@@ -178,8 +194,7 @@ LLM-HTTP-ERROR through %DECODE, with the Retry-After and MODEL."
                      (if (eq v :null) nil v))))
           (when (and content (not (eq content :null))
                      (plusp (length (%str content))))
-            (write-string (%str content) text)
-            (%emit-part on-part (make-llm-text-part :text (%str content))))
+            (%write-content splitter (%str content) text thinking on-part))
           (when (and think (not (eq think :null))
                      (plusp (length (%str think))))
             (write-string (%str think) thinking)
@@ -231,7 +246,10 @@ some chunk, or `data: [DONE]`:
         (finish nil)
         (done nil)
         (usage nil)
-        (seen-model nil))
+        (seen-model nil)
+        (splitter (and (%inline-think-tags-p backend requested-model)
+                       (%make-think-splitter)))
+        (unterminated nil))
     (%map-sse
      body
      (lambda (event)
@@ -244,15 +262,23 @@ some chunk, or `data: [DONE]`:
                                           :model requested-model))
                    ((hash-table-p obj)
                     (multiple-value-bind (chunk-finish chunk-usage chunk-model)
-                        (%apply-chat-chunk obj text thinking tools on-part)
+                        (%apply-chat-chunk obj text thinking tools on-part splitter)
                       (when chunk-finish (setf finish chunk-finish))
                       (when chunk-usage (setf usage chunk-usage))
                       (when chunk-model (setf seen-model chunk-model)))))))))
+    (when splitter
+      (multiple-value-bind (pieces open) (%think-finish splitter)
+        (dolist (piece pieces)
+          (%write-piece piece text thinking on-part))
+        (setf unterminated open)))
     (let* ((complete (or finish done))
            (response (%assemble-chat-response
                       text thinking tools finish usage seen-model
                       requested-model on-part
                       :backend backend :complete complete)))
+      ;; #18: a <think> never closed is all thinking, and the answer incomplete
+      (when (and complete unterminated)
+        (setf (llm-response-finish-reason response) :incomplete))
       (if complete
           response
           (%signal-truncated-stream response "a finish_reason or [DONE]")))))

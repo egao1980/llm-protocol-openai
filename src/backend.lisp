@@ -490,13 +490,62 @@ value."
        (%ht "type" "input_image"
             "image_url" url)))))
 
+(defparameter +openai-audio-formats+
+  '(("audio/wav" . "wav") ("audio/x-wav" . "wav") ("audio/wave" . "wav")
+    ("audio/vnd.wave" . "wav") ("audio/mpeg" . "mp3") ("audio/mp3" . "mp3")
+    ("audio/mpeg3" . "mp3") ("audio/x-mpeg-3" . "mp3"))
+  "Media type → the input_audio \"format\" chat/completions takes.")
+
+(defun %unsupported-part (why)
+  "Signal LLM-UNSUPPORTED with message WHY, for a part this wire cannot send.
+USE-VALUE sends the caller's block in its place; NIL drops the part."
+  (restart-case (error 'llm-unsupported :message why)
+    (use-value (block)
+      :report "Send another content block in place of the part (NIL drops it)"
+      block)))
+
+(defun %audio-data-base64 (part)
+  "PART's audio as base64 text, or NIL: a string (a data: URL's payload is
+taken from after the comma) or octets."
+  (let ((data (llm-audio-part-data part)))
+    (cond
+      ((and (stringp data) (eql 0 (search "data:" data)))
+       (let ((comma (position #\, data)))
+         (and comma (subseq data (1+ comma)))))
+      ((stringp data) data)
+      ((%usb8-p data) (%rfc4648-encode data))
+      (t nil))))
+
+(defun encode-audio-part (part)
+  "Encode LLM-AUDIO-PART for chat/completions:
+{type: input_audio, input_audio: {data: <base64>, format: wav | mp3}}.
+Signals LLM-UNSUPPORTED (restart USE-VALUE) for a media type with no format,
+or a part with no inline data (the API takes no audio URL)."
+  (check-type part llm-audio-part)
+  (let* ((media (llm-audio-part-media-type part))
+         (format (cdr (assoc (and (stringp media) (string-downcase media))
+                             +openai-audio-formats+ :test #'equal)))
+         (data (%audio-data-base64 part)))
+    (cond
+      ((null format)
+       (%unsupported-part (format nil "chat/completions input_audio takes wav or mp3, not ~a"
+                                       (or media "an audio part with no media type"))))
+      ((null data)
+       (%unsupported-part "chat/completions input_audio needs inline base64 data, not a URL"))
+      (t (%ht "type" "input_audio"
+              "input_audio" (%ht "data" data "format" format))))))
+
 (defgeneric %wire-part (part)
   (:method ((part llm-text-part))
     (%ht "type" "text" "text" (or (llm-text-part-text part) "")))
   (:method ((part llm-image-part))
     (encode-image-part part :style :chat))
+  (:method ((part llm-audio-part))
+    (encode-audio-part part))
   (:method ((part llm-thinking-part))
     nil)
+  ;; Tool calls and results travel in their own fields (%WIRE-TURN); other
+  ;; part classes (another provider's blocks) are not sent.
   (:method ((part llm-part))
     nil))
 
@@ -586,6 +635,8 @@ value."
           "text" (or (llm-text-part-text part) "")))
     (llm-image-part
      (encode-image-part part :style :responses))
+    (llm-audio-part
+     (%unsupported-part "the Responses API path does not send audio input yet; use generate (chat/completions)"))
     (llm-part nil)))
 
 (defun %wire-item (item)
@@ -662,22 +713,33 @@ writes. TOTAL-TOKENS is passed through."
          (tcs (let ((v (and msg (gethash "tool_calls" msg))))
                 ;; Some servers send "tool_calls": null on a text answer.
                 (if (eq v :null) nil v)))
-         (thinking (and msg (or (gethash "reasoning_content" msg)
-                                (gethash "thinking" msg))))
-         (content (%maybe-reasoning-as-content backend requested-model
-                                               raw-content thinking))
-         (parts (append
-                 (and thinking (not (eq thinking :null))
-                      (list (make-llm-thinking-part :text (%str thinking))))
-                 (and content (not (eq content :null)) (plusp (length (%str content)))
-                      (list (make-llm-text-part :text (%str content))))
-                 (mapcar #'llm-protocol::%coerce-tool-call-part
-                         (llm-protocol::%as-list tcs)))))
-    (make-llm-response
-     :parts parts
-     :model (or (gethash "model" obj) requested-model)
-     :finish-reason (%finish-reason (and choice (gethash "finish_reason" choice)))
-     :usage (%usage (and obj (gethash "usage" obj))))))
+         (server-thinking (and msg (or (gethash "reasoning_content" msg)
+                                       (gethash "thinking" msg))))
+         (server-thinking (if (eq server-thinking :null) nil server-thinking)))
+    ;; #18: a leading <think>…</think> in the content is thinking
+    (multiple-value-bind (inline-thinking raw-content unterminated)
+        (if (%inline-think-tags-p backend requested-model)
+            (split-inline-think raw-content)
+            (values nil raw-content nil))
+      (let* ((thinking (cond ((and server-thinking inline-thinking)
+                              (concatenate 'string (%str server-thinking) inline-thinking))
+                             (t (or server-thinking inline-thinking))))
+             (content (%maybe-reasoning-as-content backend requested-model
+                                                   raw-content thinking))
+             (parts (append
+                     (and thinking
+                          (list (make-llm-thinking-part :text (%str thinking))))
+                     (and content (not (eq content :null)) (plusp (length (%str content)))
+                          (list (make-llm-text-part :text (%str content))))
+                     (mapcar #'llm-protocol::%coerce-tool-call-part
+                             (llm-protocol::%as-list tcs)))))
+        (make-llm-response
+         :parts parts
+         :model (or (gethash "model" obj) requested-model)
+         :finish-reason (if unterminated
+                            :incomplete
+                            (%finish-reason (and choice (gethash "finish_reason" choice))))
+         :usage (%usage (and obj (gethash "usage" obj))))))))
 
 (defun %parts-from-items (items)
   (loop for it in items

@@ -25,6 +25,9 @@
            #:+default-openai-embedding-model+
            #:+default-local-model-flags+
            #:encode-image-part
+           #:encode-audio-part
+           #:+openai-audio-formats+
+           #:split-inline-think
            ;; 0.8.0 (src/errors.lisp)
            #:+openai-context-overflow-markers+
            #:openai-context-overflow-text-p

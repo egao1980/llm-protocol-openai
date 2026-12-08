@@ -1,9 +1,9 @@
 (defsystem "llm-protocol-openai"
-  :version "0.8.0"
+  :version "0.9.0"
   :description "OpenAI chat/completions + Responses + embeddings backend for llm-protocol"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "llm-protocol" "0.7.0") (:version "http-protocol" "0.4.3") "json-protocol" "json-backend-jzon"
+  :depends-on ((:version "llm-protocol" "0.11.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.4.3") "json-protocol" "json-backend-jzon"
                "sse-protocol" "babel")
   :properties
   (:cl-repo
@@ -16,6 +16,7 @@
                (:file "catalog")
                (:file "backend")
                (:file "errors")
+               (:file "think-tags")
                (:file "stream"))
   :in-order-to ((test-op (test-op "llm-protocol-openai/tests"))))
 
@@ -30,7 +31,10 @@
                (:file "keys-test")
                (:file "stream-incomplete-test")
                (:file "timeout-test")
-               (:file "errors-test"))
+               (:file "errors-test")
+               ;; 0.9.0 (#18, #23)
+               (:file "think-tags-test")
+               (:file "audio-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
