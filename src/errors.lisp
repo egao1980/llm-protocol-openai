@@ -132,115 +132,15 @@ USE-VALUE returns VALUE from here, in place of the decoded body."
       value)))
 
 ;;; --- transport errors --------------------------------------------------------
-
-(defvar *%openai-transport-scope* nil
-  "True while this backend talks to its server (%CALL-WITH-OPENAI-TRANSPORT-ERRORS);
-NIL inside the caller's ON-PART (%EMIT-PART), whose failures stay the caller's.")
-
-(define-condition openai-transport-incomplete
-    (llm-transport-error http-protocol:http-incomplete-response) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an
-HTTP-INCOMPLETE-RESPONSE, and still one (so also an HTTP-PROTOCOL-ERROR and an
-HTTP-CONNECTION-ERROR): handlers written before 0.8.0 match it."))
-
-(define-condition openai-transport-canceled
-    (llm-transport-error http-protocol:http-canceled) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an HTTP-CANCELED, and
-still one."))
-
-(define-condition openai-transport-timeout
-    (llm-transport-error http-protocol:http-timeout-error) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an HTTP-TIMEOUT-ERROR
-(the request timeout, or a stream's idle timeout), and still one."))
-
-(define-condition openai-transport-tls
-    (llm-transport-error http-protocol:http-tls-error) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an HTTP-TLS-ERROR, and
-still one."))
-
-(define-condition openai-transport-connection
-    (llm-transport-error http-protocol:http-connection-error) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an HTTP-CONNECTION-ERROR
-(refused, unreachable, reset or closed), and still one."))
-
-(define-condition openai-transport-protocol
-    (llm-transport-error http-protocol:http-protocol-error) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an HTTP-PROTOCOL-ERROR
-with a transport kind (\"incomplete HTTP response\" before
-HTTP-INCOMPLETE-RESPONSE had a type), and still one."))
-
-(define-condition openai-transport-http
-    (llm-transport-error http-protocol:http-error) ()
-  (:documentation "An LLM-TRANSPORT-ERROR whose cause is an HTTP-ERROR of no more
-specific transport type, and still one."))
-
-(defgeneric %transport-error-class (cause)
-  (:documentation "The class of the LLM-TRANSPORT-ERROR that wraps CAUSE: the one
-that mixes in CAUSE's most specific http-protocol transport type (CLOS
-dispatch), so the wrapper is still every http-protocol type CAUSE was. A cause
-that is no HTTP-ERROR (a kind from its text alone) gets a plain
-LLM-TRANSPORT-ERROR.")
-  (:method ((cause condition)) 'llm-transport-error)
-  (:method ((cause http-protocol:http-error)) 'openai-transport-http)
-  (:method ((cause http-protocol:http-protocol-error)) 'openai-transport-protocol)
-  (:method ((cause http-protocol:http-connection-error)) 'openai-transport-connection)
-  (:method ((cause http-protocol:http-incomplete-response)) 'openai-transport-incomplete)
-  (:method ((cause http-protocol:http-timeout-error)) 'openai-transport-timeout)
-  (:method ((cause http-protocol:http-tls-error)) 'openai-transport-tls)
-  (:method ((cause http-protocol:http-canceled)) 'openai-transport-canceled))
-
-(defparameter +%transport-kind-texts+
-  '((:connect . "connection failed") (:reset . "connection reset")
-    (:tls . "TLS failed") (:timeout . "timed out") (:canceled . "canceled"))
-  "Transport kind → the opening words of the message (this file's header).")
-
-(defun %openai-transport-error (backend cause kind)
-  "The LLM-TRANSPORT-ERROR (made, not signalled) for CAUSE, a transport
-condition of KIND (rules: this file's header). Its class is
-%TRANSPORT-ERROR-CLASS's; :CAUSE CAUSE, :KIND KIND, provider \"openai\",
-BACKEND's base URL, and the message \"<kind text> talking to <base URL>:
-<cause>\" with BACKEND's key scrubbed. An HTTP-INCOMPLETE-RESPONSE's octet count
-is kept."
-  (let ((base (openai-base-url backend))
-        (text (let ((*print-pretty* nil)) (princ-to-string cause))))
-    (apply #'make-condition (%transport-error-class cause)
-           :cause cause :kind kind :provider "openai" :url base
-           :message (%scrub-api-key
-                     backend
-                     (format nil "~a talking to ~a~@[: ~a~]"
-                             (or (cdr (assoc kind +%transport-kind-texts+))
-                                 (string-downcase kind))
-                             base
-                             (and (plusp (length text)) text)))
-           (and (typep cause 'http-protocol:http-incomplete-response)
-                (list :octets (http-protocol:http-incomplete-response-octets cause))))))
-
-(defun %untranslated-transport-kind (condition)
-  "CONDITION's transport kind when this backend translates it, else NIL: an
-ERROR signalled inside this backend's transport scope (not in the caller's
-ON-PART), not already an LLM-ERROR (a translated condition, or one from a
-nested backend call, is never wrapped again), with a TRANSPORT-ERROR-KIND-FOR
-kind. The tests run in this order, so the report of anything else is never
-rendered."
-  (and *%openai-transport-scope*
-       (typep condition 'error)
-       (not (typep condition 'llm-error))
-       (transport-error-kind-for condition)))
-
-(deftype %untranslated-transport-condition ()
-  "A condition that %UNTRANSLATED-TRANSPORT-KIND gives a kind for."
-  '(satisfies %untranslated-transport-kind))
+;;; 0.9.0: the dual-typed classes and the shield live in llm-protocol/http
+;;; (llm-protocol#15); this backend passes its provider, base URL and key scrub.
 
 (defun %call-with-openai-transport-errors (backend thunk)
-  "THUNK's values, with its transport failures typed (rules: this file's header).
-A condition %UNTRANSLATED-TRANSPORT-KIND accepts unwinds (HANDLER-CASE: a
-translation; http-protocol and its backends establish no restarts below this)
-and its LLM-TRANSPORT-ERROR is signalled with ERROR. No other condition is
-caught: it reaches outer handlers as the same object, its restarts intact."
-  (handler-case (let ((*%openai-transport-scope* t))
-                  (funcall thunk))
-    (%untranslated-transport-condition (cause)
-      (error (%openai-transport-error backend cause (transport-error-kind-for cause))))))
+  "THUNK's values, with its transport failures typed (rules: this file's header)."
+  (call-with-transport-errors thunk
+                              :provider "openai"
+                              :url (openai-base-url backend)
+                              :redact (lambda (text) (%scrub-api-key backend text))))
 
 ;;; --- context windows ---------------------------------------------------------
 
