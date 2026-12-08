@@ -1198,3 +1198,17 @@
                            '(:extra (:prompt-cache-retention "24h")))))
     (ok (every (lambda (b) (equal "24h" (gethash "prompt_cache_retention" b)))
                bodies))))
+
+(deftest encode-image-part-base64-padding
+  "llm-protocol-openai#19: base64 via encoding-protocol, RFC 4648 padding."
+  (flet ((url (&rest bytes)
+           (gethash "url"
+                    (gethash "image_url"
+                             (llm-protocol-openai:encode-image-part
+                              (llm-protocol:make-llm-image-part
+                               :data (make-array (length bytes) :element-type '(unsigned-byte 8)
+                                                                :initial-contents bytes)
+                               :media-type "image/png"))))))
+    (ok (equal "data:image/png;base64,AQ==" (url 1)))
+    (ok (equal "data:image/png;base64,AQI=" (url 1 2)))
+    (ok (equal "data:image/png;base64,+/8=" (url 251 255)))))
