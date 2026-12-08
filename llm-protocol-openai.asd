@@ -1,9 +1,9 @@
 (defsystem "llm-protocol-openai"
-  :version "0.9.0"
+  :version "0.9.1"
   :description "OpenAI chat/completions + Responses + embeddings backend for llm-protocol"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "llm-protocol" "0.11.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.4.3") "json-protocol" "json-backend-jzon"
+  :depends-on ((:version "llm-protocol" "0.11.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.4.3") "json-protocol" "json-backend-jzon" (:version "encoding-protocol" "0.7.0")
                "sse-protocol" "babel")
   :properties
   (:cl-repo
