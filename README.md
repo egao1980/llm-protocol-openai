@@ -94,6 +94,27 @@ Every failure is an [llm-protocol](https://github.com/egao1980/llm-protocol) 0.7
 - **Audio.** An `llm-audio-part` goes out as `{"type": "input_audio", "input_audio": {"data": <base64>, "format": "wav" | "mp3"}}` (`encode-audio-part`; media types in `+openai-audio-formats+`). Another media type, an audio URL with no data, or audio on the Responses path signals `llm-unsupported` with a `use-value` restart (another block, or NIL to drop the part). Part classes this backend does not know (another provider's blocks) are left out of the request, as before.
 - **Transport errors** now come from `llm-protocol/http` (llm-protocol 0.11.0), shared with the Anthropic backend. Same behaviour; the class names are `llm-protocol:llm-transport-timeout-error` and friends.
 
+## Files, batches, audio (0.10.0)
+
+Same request shapes as the openai SDK. Errors are the usual typed `llm-http-error` / transport errors, with `retry` / `use-value`.
+
+```lisp
+(let* ((b (make-openai-compat-backend :base-url "https://api.openai.com/v1"))
+       (jsonl (openai-encode-jsonl
+               (list (openai-chat-batch-request b "q1" "Hello" :model "gpt-4o-mini"))))
+       (file (openai-upload-file b jsonl :purpose "batch" :filename "in.jsonl"))
+       (batch (openai-create-batch b (openai-file-id file))))
+  ;; later
+  (let ((done (openai-retrieve-batch b (openai-batch-id batch))))
+    (openai-batch-results (openai-file-content b (openai-batch-output-file-id done)))))
+```
+
+- **Files**: `openai-upload-file` (octets, string, binary stream or pathname; multipart via http-protocol), `openai-list-files` → `(values files has-more last-id)`, `openai-retrieve-file`, `openai-delete-file`, `openai-file-content` → octets. Struct `openai-file`.
+- **Batches**: `openai-create-batch`, `openai-retrieve-batch`, `openai-cancel-batch`, `openai-list-batches`. Struct `openai-batch`. JSONL: `openai-encode-jsonl`, `openai-decode-jsonl`, `openai-batch-request`, `openai-chat-batch-request` (the body `generate` would send), `openai-batch-results` (plists; `:result` is the parsed `llm-response` for chat bodies).
+- **Audio**: `openai-transcribe` / `openai-translate` → `openai-transcription` (or a string for `:text`, `:srt`, `:vtt`), `openai-speech` → audio octets.
+- `backend-supports-p` answers `t` for `:files`, `:batches`, `:speech`, `:transcription`. Backend-neutral verbs: [llm-protocol#32](https://github.com/egao1980/llm-protocol/issues/32).
+- Multipart bodies are built in memory before sending.
+
 Tests: mock `request-fn` + a usocket fixture through async×libuv. Live LM Studio: `LLM_OPENAI_LIVE=1`. CI needs published `llm-protocol` on GHCR.
 
 Part of [cl-stack](https://github.com/egao1980/cl-stack) ([#195](https://github.com/egao1980/cl-stack/issues/195)).
