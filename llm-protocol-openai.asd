@@ -1,6 +1,6 @@
 (defsystem "llm-protocol-openai"
-  :version "0.9.1"
-  :description "OpenAI chat/completions + Responses + embeddings backend for llm-protocol"
+  :version "0.10.0"
+  :description "OpenAI chat/completions + Responses + embeddings + files, batches, audio backend for llm-protocol"
   :author "egao1980"
   :license "MIT"
   :depends-on ((:version "llm-protocol" "0.11.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.4.3") "json-protocol" "json-backend-jzon" (:version "encoding-protocol" "0.7.0")
@@ -17,7 +17,8 @@
                (:file "backend")
                (:file "errors")
                (:file "think-tags")
-               (:file "stream"))
+               (:file "stream")
+               (:file "files"))
   :in-order-to ((test-op (test-op "llm-protocol-openai/tests"))))
 
 (defsystem "llm-protocol-openai/tests"
@@ -34,7 +35,9 @@
                (:file "errors-test")
                ;; 0.9.0 (#18, #23)
                (:file "think-tags-test")
-               (:file "audio-test"))
+               (:file "audio-test")
+               ;; 0.10.0 (#26)
+               (:file "files-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

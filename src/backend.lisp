@@ -283,8 +283,11 @@ backend default. NIL or :omit in extra means none."
 (defun %join (base path)
   (format nil "~a~a" (string-right-trim "/" (or base "")) path))
 
-(defun %headers (backend &key (accept "application/json"))
-  (let ((h `(("content-type" . "application/json")
+(defun %headers (backend &key (accept "application/json")
+                              (content-type "application/json"))
+  "Request headers for BACKEND. A NIL CONTENT-TYPE leaves it out (a GET or
+DELETE without a body)."
+  (let ((h `(,@(and content-type (list (cons "content-type" content-type)))
              ("accept" . ,accept))))
     (let ((key (slot-value backend 'api-key)))
       (when key
@@ -315,7 +318,14 @@ backend default. NIL or :omit in extra means none."
         (list :connect connect :read (openai-stream-idle-timeout backend))
         (list :connect connect :total (openai-request-timeout backend)))))
 
-(defun %http-request (method url &key headers content want-stream
+(defun %body-octets (body)
+  "BODY (a string or octets) as UTF-8 octets; anything else → empty."
+  (cond
+    ((stringp body) (babel:string-to-octets body :encoding :utf-8))
+    ((typep body '(vector (unsigned-byte 8))) body)
+    (t (make-array 0 :element-type '(unsigned-byte 8)))))
+
+(defun %http-request (method url &key headers content want-stream binary
                                    (timeout (list :connect +default-openai-connect-timeout+
                                                   :total +default-openai-request-timeout+)))
   (unless http-protocol:*http-backend*
@@ -327,21 +337,29 @@ backend default. NIL or :omit in extra means none."
                     :want-stream (and want-stream t)
                     (and content (list :content content)))))
     (values (http-protocol:response-status res)
-            (if want-stream
-                (http-protocol:response-body res)
-                (%body-string res))
+            (cond
+              (want-stream (http-protocol:response-body res))
+              ;; #26: audio and file content stay octets
+              (binary (%body-octets (http-protocol:response-body res)))
+              (t (%body-string res)))
             ;; H3f: Retry-After as a third value (src/errors.lisp)
             (http-protocol:response-header res "retry-after"))))
 
-(defun %request (backend method path &key object want-stream accept)
+(defun %request (backend method path &key object want-stream accept
+                                           content content-type binary)
   "One request to BACKEND's base URL + PATH → (values status body retry-after):
 the custom :REQUEST-FN's values (two mean no Retry-After), else
-%HTTP-REQUEST's. Transport conditions come out as LLM-TRANSPORT-ERRORs
-(%CALL-WITH-OPENAI-TRANSPORT-ERRORS, src/errors.lisp); statuses are values."
+%HTTP-REQUEST's. OBJECT goes out as JSON; CONTENT (octets or a string) goes
+out as is with CONTENT-TYPE (#26: multipart). With neither, no Content-Type.
+BINARY keeps a 2xx body as octets. Transport conditions come out as
+LLM-TRANSPORT-ERRORs (%CALL-WITH-OPENAI-TRANSPORT-ERRORS, src/errors.lisp);
+statuses are values."
   (let* ((custom (openai-request-fn backend))
          (url (%join (openai-base-url backend) path))
-         (content (and object (stack-json:encode object)))
+         (content (or content (and object (stack-json:encode object))))
          (headers (%headers backend
+                            :content-type (cond (content-type)
+                                                (object "application/json"))
                             :accept (or accept
                                         (if want-stream
                                             "text/event-stream"
@@ -356,6 +374,7 @@ the custom :REQUEST-FN's values (two mean no Retry-After), else
                                           :want-stream want-stream)
                (%http-request method url :headers headers :content content
                                          :want-stream want-stream
+                                         :binary binary
                                          :timeout (%request-timeout-spec
                                                    backend want-stream)))
          (values status body retry-after))))))
@@ -394,13 +413,33 @@ place of the decoded body."
                             :retry-after retry-after
                             :model model))))))
 
-(defun %call-endpoint (backend method path &key object model)
+(defun %call-endpoint (backend method path &key object model content content-type)
   "One non-streaming call: %REQUEST, then %DECODE with its Retry-After and
 MODEL (the request's model, or NIL) → the decoded JSON object, or USE-VALUE's
-value."
+value. CONTENT and CONTENT-TYPE: a non-JSON request body (%REQUEST)."
   (multiple-value-bind (status text retry-after)
-      (%request backend method path :object object)
-    (%decode backend status text :retry-after retry-after :model model)))
+      (%request backend method path :object object
+                                    :content content :content-type content-type)
+    (%decode backend status (%body-text text) :retry-after retry-after :model model)))
+
+(defun %body-text (body)
+  "BODY as a string: octets are decoded as UTF-8."
+  (if (typep body '(vector (unsigned-byte 8)))
+      (babel:octets-to-string body :encoding :utf-8)
+      body))
+
+(defun %call-endpoint-raw (backend method path &key object accept model
+                                                 content content-type)
+  "%CALL-ENDPOINT for an answer that is not JSON (audio, file content, text
+transcripts): a 2xx body → octets, any other status → the typed LLM-HTTP-ERROR
+of %DECODE (USE-VALUE's value is returned)."
+  (multiple-value-bind (status body retry-after)
+      (%request backend method path :object object :accept accept :binary t
+                                    :content content :content-type content-type)
+    (if (and (integerp status) (<= 200 status 299))
+        (%body-octets body)
+        (%decode backend status (%body-text body)
+                 :retry-after retry-after :model model))))
 
 (defun %str (x)
   (cond
