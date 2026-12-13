@@ -658,6 +658,20 @@ or a part with no inline data (the API takes no audio URL)."
      (%unsupported-part "the Responses API path does not send audio input yet; use generate (chat/completions)"))
     (llm-part nil)))
 
+(defun %wire-reasoning-item (item)
+  "Responses reasoning input item: id + encrypted_content (the item's signature)
++ summary, so a stateless (store: false) turn can replay it (#28). Empty text
+goes out as an empty summary."
+  (let ((text (or (llm-reasoning-item-text item) ""))
+        (id (llm-item-id item))
+        (blob (llm-reasoning-item-signature item)))
+    (%ht "type" "reasoning"
+         "id" (and (stringp id) (plusp (length id)) id)
+         "encrypted_content" (and (stringp blob) (plusp (length blob)) blob)
+         "summary" (if (plusp (length text))
+                       (vector (%ht "type" "summary_text" "text" text))
+                       (vector)))))
+
 (defun %wire-item (item)
   (etypecase item
     (llm-message-item
@@ -679,9 +693,7 @@ or a part with no inline data (the API takes no audio URL)."
           "call_id" (llm-function-call-output-item-call-id item)
           "output" (or (llm-function-call-output-item-output item) "")))
     (llm-reasoning-item
-     (%ht "type" "reasoning"
-          "summary" (vector (%ht "type" "summary_text"
-                                 "text" (or (llm-reasoning-item-text item) "")))))))
+     (%wire-reasoning-item item))))
 
 (defun %scalar-user-input (items)
   (when (and (null (rest items))
@@ -789,9 +801,20 @@ writes. TOTAL-TOKENS is passed through."
        :content-filter)
       (t :stop))))
 
+(defun %coerce-output-item (raw)
+  "COERCE-ITEM plus a reasoning item's encrypted_content kept as its signature (#28)."
+  (let ((item (coerce-item raw)))
+    (when (and (llm-reasoning-item-p item)
+               (hash-table-p raw)
+               (null (llm-reasoning-item-signature item)))
+      (let ((blob (gethash "encrypted_content" raw)))
+        (when (and (stringp blob) (plusp (length blob)))
+          (setf (llm-reasoning-item-signature item) blob))))
+    item))
+
 (defun %parse-responses (obj requested-model)
   (let* ((raw (or (and (hash-table-p obj) (gethash "output" obj)) #()))
-         (items (mapcar #'coerce-item (llm-protocol::%as-list raw))))
+         (items (mapcar #'%coerce-output-item (llm-protocol::%as-list raw))))
     (make-llm-response
      :id (and (hash-table-p obj) (gethash "id" obj))
      :items items

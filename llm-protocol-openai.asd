@@ -1,5 +1,5 @@
 (defsystem "llm-protocol-openai"
-  :version "0.10.0"
+  :version "0.10.1"
   :description "OpenAI chat/completions + Responses + embeddings + files, batches, audio backend for llm-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -37,7 +37,10 @@
                (:file "think-tags-test")
                (:file "audio-test")
                ;; 0.10.0 (#26)
-               (:file "files-test"))
+               (:file "files-test")
+               ;; 0.10.1 (#28)
+               (:file "reasoning-replay-test")
+               (:static-file "fixtures/responses-reasoning.json"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

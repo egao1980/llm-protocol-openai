@@ -1,0 +1,35 @@
+{
+  "id": "resp_68af2c5e0b6c8190a1b2c3d4e5f60718",
+  "object": "response",
+  "created_at": 1765500000,
+  "status": "completed",
+  "model": "o4-mini-2025-04-16",
+  "store": false,
+  "reasoning": {"effort": "medium", "summary": "auto"},
+  "output": [
+    {
+      "id": "rs_68af2c5f1a2b8190b3c4d5e6f7a8b9c0",
+      "type": "reasoning",
+      "encrypted_content": "gAAAAABor8xfZ3J5cHRlZC1yZWFzb25pbmctYmxvYi1mb3ItdGVzdHMtb25seQ==",
+      "summary": [
+        {"type": "summary_text", "text": "**Adding the numbers**\n\n2 plus 2 is 4."}
+      ]
+    },
+    {
+      "id": "msg_68af2c60aa0c8190c1d2e3f4a5b6c7d8",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {"type": "output_text", "annotations": [], "text": "4"}
+      ]
+    }
+  ],
+  "usage": {
+    "input_tokens": 14,
+    "input_tokens_details": {"cached_tokens": 0},
+    "output_tokens": 82,
+    "output_tokens_details": {"reasoning_tokens": 64},
+    "total_tokens": 96
+  }
+}

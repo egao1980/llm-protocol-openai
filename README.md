@@ -94,6 +94,23 @@ Every failure is an [llm-protocol](https://github.com/egao1980/llm-protocol) 0.7
 - **Audio.** An `llm-audio-part` goes out as `{"type": "input_audio", "input_audio": {"data": <base64>, "format": "wav" | "mp3"}}` (`encode-audio-part`; media types in `+openai-audio-formats+`). Another media type, an audio URL with no data, or audio on the Responses path signals `llm-unsupported` with a `use-value` restart (another block, or NIL to drop the part). Part classes this backend does not know (another provider's blocks) are left out of the request, as before.
 - **Transport errors** now come from `llm-protocol/http` (llm-protocol 0.11.0), shared with the Anthropic backend. Same behaviour; the class names are `llm-protocol:llm-transport-timeout-error` and friends.
 
+## Reasoning replay (0.10.1)
+
+Responses reasoning items keep their `id` and `encrypted_content` (as `llm-reasoning-item-signature`, also on the matching `llm-thinking-part`). Passing the response items back in the next `respond` input sends `{type, id, encrypted_content, summary}`, so a `store: false` conversation replays its reasoning:
+
+```lisp
+(let* ((settings '(:extra (:store nil :reasoning (:effort :medium :summary :auto))))
+       (r1 (respond b "2+2?" :model "o4-mini" :settings settings)))
+  (respond b (append (list (make-llm-message-item :role :user
+                             :parts (list (make-llm-text-part :text "2+2?"))))
+                     (llm-response-items r1)
+                     (list (make-llm-message-item :role :user
+                             :parts (list (make-llm-text-part :text "times 3?")))))
+           :model "o4-mini" :settings settings))
+```
+
+A reasoning item with no id or signature goes out without those keys; empty text sends `summary: []`.
+
 ## Files, batches, audio (0.10.0)
 
 Same request shapes as the openai SDK. Errors are the usual typed `llm-http-error` / transport errors, with `retry` / `use-value`.
