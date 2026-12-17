@@ -126,7 +126,7 @@ USE-VALUE returns VALUE from here, in place of the decoded body."
   (restart-case (error condition)
     (retry ()
       :report "Retry the HTTP request"
-      (llm-protocol::%invoke-retry))
+      (llm-protocol:invoke-outer-retry))
     (use-value (value)
       :report "Use a supplied decoded object"
       value)))

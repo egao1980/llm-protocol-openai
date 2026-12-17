@@ -88,7 +88,7 @@ binary stream. A pathname is read into octets; its name is the filename."
 
 (defun %list-page (obj parse)
   "(values items has-more-p last-id) of a list answer, items through PARSE."
-  (values (mapcar parse (llm-protocol::%as-list (%get obj "data")))
+  (values (mapcar parse (llm-protocol:as-list (%get obj "data")))
           (and (%get obj "has_more") t)
           (%get obj "last_id")))
 
@@ -269,8 +269,8 @@ when the body is a chat completion, else NIL."
   (%make-openai-transcription
    :text (or (%get obj "text") "") :language (%get obj "language")
    :duration (%get obj "duration")
-   :segments (llm-protocol::%as-list (%get obj "segments"))
-   :words (llm-protocol::%as-list (%get obj "words"))
+   :segments (llm-protocol:as-list (%get obj "segments"))
+   :words (llm-protocol:as-list (%get obj "words"))
    :usage (%get obj "usage") :raw obj))
 
 (defun %audio-text-endpoint (backend path audio fields model response-format

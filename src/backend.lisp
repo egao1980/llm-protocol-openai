@@ -805,8 +805,8 @@ writes. TOTAL-TOKENS is passed through."
                      (cond ((and content (not (eq content :null)) (plusp (length (%str content))))
                             (list (make-llm-text-part :text (%str content))))
                            (refusal (list (make-llm-text-part :text refusal))))
-                     (mapcar #'llm-protocol::%coerce-tool-call-part
-                             (llm-protocol::%as-list tcs)))))
+                     (mapcar #'llm-protocol:coerce-tool-call-part
+                             (llm-protocol:as-list tcs)))))
         (make-llm-response
          :parts parts
          :model (or (gethash "model" obj) requested-model)
@@ -884,7 +884,7 @@ text parts its refusal content became."
   item)
 
 (defun %parse-responses (obj requested-model)
-  (let* ((raw (llm-protocol::%as-list
+  (let* ((raw (llm-protocol:as-list
                (or (and (hash-table-p obj) (gethash "output" obj)) #())))
          (refusals (mapcar #'%refusal-text raw))
          (items (mapcar (lambda (r refusal)
@@ -938,7 +938,7 @@ text parts its refusal content became."
                     "top_p" (and settings (llm-settings-top-p settings))
                     "response_format" (%wire-chat-response-format settings)
                     "tools" (and tools (map 'vector #'%wire-tool
-                                            (llm-protocol::%as-list tools)))
+                                            (llm-protocol:as-list tools)))
                     "tool_choice" (%wire-tool-choice tool-choice)
                     "prompt_cache_key" (%prompt-cache-key backend settings)
                     "stream" (if stream t :omit)
@@ -959,7 +959,7 @@ text parts its refusal content became."
                     "top_p" (and settings (llm-settings-top-p settings))
                     "text" (%wire-responses-text settings)
                     "tools" (and tools (map 'vector #'%wire-responses-tool
-                                            (llm-protocol::%as-list tools)))
+                                            (llm-protocol:as-list tools)))
                     "tool_choice" (%wire-tool-choice tool-choice)
                     "prompt_cache_key" (%prompt-cache-key backend settings)
                     "stream" (if stream t :omit))))
@@ -1011,11 +1011,11 @@ listing refreshes the windows OPENAI-MODEL-CONTEXT-WINDOW caches."
             entries)))
 
 (defun %float-vec (seq)
-  (map 'vector (lambda (x) (float x 1f0)) (llm-protocol::%as-list seq)))
+  (map 'vector (lambda (x) (float x 1f0)) (llm-protocol:as-list seq)))
 
 (defun %parse-embeddings (obj requested-model)
   (let* ((raw (and (hash-table-p obj) (gethash "data" obj)))
-         (rows (sort (copy-list (llm-protocol::%as-list raw)) #'<
+         (rows (sort (copy-list (llm-protocol:as-list raw)) #'<
                      :key (lambda (row)
                             (or (and (hash-table-p row) (gethash "index" row)) 0))))
          (embs (loop for row in rows
