@@ -36,7 +36,7 @@ Transport is `http-protocol` — bind [`http-backend-async`](https://github.com/
 
 They map onto `http-protocol` phases: `(:connect C :read IDLE)` for streams and `(:connect C :total T)` otherwise. The read (idle) phase needs `http-backend-async` 0.2.25 or later. A timeout signals an `llm-protocol:llm-transport-error` of kind `:timeout` that is still an `http-protocol:http-timeout-error` ("llm transport error (timeout): timed out talking to <base URL>: read timed out: no data for N s …"; see [Errors](#errors-080)). `http-retry` does not retry it (model calls are POSTs, and it only retries idempotent methods); llm-protocol's `retry-policy` retries it as `:transient` at the agent step. A custom `:request-fn` owns its own timeouts. Readers: `openai-request-timeout`, `openai-stream-idle-timeout`, `openai-connect-timeout`.
 
-**API key** (`:api-key`): left out, or `:env`, reads `OPENAI_API_KEY` then `LM_API_TOKEN`. `nil`, `:none` or `""` means no key: no `Authorization` header, and the environment is not read. A string or an `http-protocol:secret` is used as given. The backend keeps the key as a `secret`, and the `Authorization` header value is a `secret` too, so backtraces, condition reports and `describe` print `#<SECRET [redacted]>`. `openai-api-key` returns the plain string. A custom `:request-fn` gets header values that may be secrets: call `http-protocol:reveal` on them.
+**API key** (`:api-key`): `:env` reads `OPENAI_API_KEY` then `LM_API_TOKEN`. Left out, it reads them too, but only when the base URL is `https://api.openai.com` or a loopback host (`localhost`, `127.0.0.0/8`, `::1`; any scheme), so LM Studio, llama.cpp or vLLM on this machine keep working with the default `http://127.0.0.1:1234/v1`. For any other base URL, including one from `OPENAI_BASE_URL`, a server on another machine, or plain `http` to the official host, no key is sent unless you pass one, or `:env` to send the environment key there on purpose (0.11.0, #33). Requests follow no redirect, so a key never goes on to another host. `nil`, `:none` or `""` means no key: no `Authorization` header, and the environment is not read. A string or an `http-protocol:secret` is used as given. The backend keeps the key as a `secret`, and the `Authorization` header value is a `secret` too, so backtraces, condition reports and `describe` print `#<SECRET [redacted]>`. `openai-api-key` returns the plain string. A custom `:request-fn` gets header values that may be secrets: call `http-protocol:reveal` on them.
 
 Per-model flags live on the backend catalog (`openai-model-catalog`), not on `llm-model-info`. Built-ins: `nemotron-3-nano-4b` (`:min-completion-tokens` 128) and `zai-org/glm-4.6v-flash` (same floor plus `:reasoning-as-content`). `:min-completion-tokens` floors `max_tokens` / `max_output_tokens` so probe calls with a tiny budget do not empty `content` (`finish_reason: length`). `:reasoning-as-content` copies `reasoning_content` into assistant text when chat `content` is empty or whitespace. Pass `:model-catalog` to replace the built-ins; omit it to keep them.
 
@@ -110,6 +110,14 @@ Responses reasoning items keep their `id` and `encrypted_content` (as `llm-reaso
 ```
 
 A reasoning item with no id or signature goes out without those keys; empty text sends `summary: []`.
+
+## Review fixes (0.11.0)
+
+- A streamed `finish_reason: length` / `content_filter` (Responses: `incomplete_details.reason` `max_output_tokens` / `content_filter`) is kept as `:length` / `:content-filter` even when a tool call was under way. The cut call stays in the response but is not passed to `:on-part` (#30). Non-streaming Responses keep it too.
+- A `:tool` turn with several `llm-tool-result-part`s sends one `role: tool` message per result; tool results inside a `:user` turn go out as tool messages before it (#31).
+- Tool-call deltas without `index`, or with a new `id` at a used index, start a new call instead of merging into the last one (#32).
+- Refusals: chat `message.refusal`, a streamed `delta.refusal`, Responses `refusal` content and `response.refusal.delta` give finish `:refusal` with the refusal as the answer's text (#32).
+- Needs `llm-protocol` 0.13.0.
 
 ## Files, batches, audio (0.10.0)
 

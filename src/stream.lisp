@@ -77,24 +77,41 @@ is never translated (WITHOUT-TRANSPORT-ERRORS, llm-protocol/http)."
 (defun %chat-chunk-p (obj)
   (and (hash-table-p obj) (gethash "choices" obj)))
 
-(defun %ensure-tool-acc (table index)
-  (or (gethash index table)
-      (setf (gethash index table) (list :id nil :name nil :arguments ""))))
+(defun %chat-tool-slot (table index id)
+  "#32: the TABLE slot (0, 1, … in order of arrival) a tool-call delta with
+provider INDEX (NIL when the delta has none) and ID belongs to. It continues
+the newest call at that INDEX (any index when NIL), unless it carries an id
+other than that call's: then it starts a new call."
+  (let* ((slot (loop with best = nil
+                     for k being the hash-keys of table using (hash-value acc)
+                     when (and (or (null index) (eql index (getf acc :index)))
+                               (or (null best) (> k best)))
+                       do (setf best k)
+                     finally (return best)))
+         (acc (and slot (gethash slot table))))
+    (if (and acc (not (and id (getf acc :id) (not (equal id (getf acc :id))))))
+        slot
+        (let ((new (hash-table-count table)))
+          (setf (gethash new table)
+                (list :index index :id nil :name nil :arguments ""))
+          new))))
 
 (defun %apply-chat-tool-delta (table tc)
   (when (hash-table-p tc)
-    (let* ((idx (or (gethash "index" tc) 0))
-           (acc (%ensure-tool-acc table idx))
+    (let* ((idx (let ((i (gethash "index" tc))) (and (integerp i) i)))
+           (id (let ((v (gethash "id" tc))) (and (stringp v) (plusp (length v)) v)))
+           (slot (%chat-tool-slot table idx id))
+           (acc (gethash slot table))
            (fn (or (gethash "function" tc) tc)))
-      (when (gethash "id" tc)
-        (setf (getf acc :id) (gethash "id" tc)))
+      (when id
+        (setf (getf acc :id) id))
       (when (and (hash-table-p fn) (gethash "name" fn))
         (setf (getf acc :name) (gethash "name" fn)))
       (let ((args (and (hash-table-p fn) (gethash "arguments" fn))))
         (when (and args (not (eq args :null)))
           (setf (getf acc :arguments)
                 (concatenate 'string (getf acc :arguments) (%str args)))))
-      (setf (gethash idx table) acc))))
+      (setf (gethash slot table) acc))))
 
 (defun %tool-acc-parts (table)
   (mapcar (lambda (k)
@@ -104,6 +121,14 @@ is never translated (WITHOUT-TRANSPORT-ERRORS, llm-protocol/http)."
                :name (or (getf acc :name) "")
                :arguments (or (getf acc :arguments) ""))))
           (sort (loop for k being the hash-keys of table collect k) #'<)))
+
+(defun %stream-finish (calls finish)
+  "#30: the finish reason of a streamed answer. Tool calls make it :TOOL-USE
+only when the provider gave no reason, stop or tool_calls; :LENGTH,
+:CONTENT-FILTER and :REFUSAL are kept."
+  (if (and calls (member finish '(nil :stop :tool-use)))
+      :tool-use
+      (or finish :stop)))
 
 (defun %stream-error-event-p (event obj)
   "T when the decoded SSE object OBJ of EVENT reports an error instead of
@@ -174,9 +199,11 @@ SPLITTER, inline <think> tags are split out (src/think-tags.lisp)."
        (%emit-part on-part (make-llm-thinking-part :text s))))))
 
 (defun %apply-chat-chunk (obj text thinking tools on-part &optional splitter)
-  "Apply one chat.completion.chunk. → (values finish usage model)"
+  "Apply one chat.completion.chunk. → (values finish usage model refused):
+REFUSED is true when the delta carried refusal text (#32)."
   (let ((finish nil)
         (usage nil)
+        (refused nil)
         (model (and (hash-table-p obj) (gethash "model" obj))))
     (when (and (hash-table-p obj) (gethash "usage" obj))
       (setf usage (%usage (gethash "usage" obj))))
@@ -200,8 +227,13 @@ SPLITTER, inline <think> tags are split out (src/think-tags.lisp)."
             (write-string (%str think) thinking)
             (%emit-part on-part (make-llm-thinking-part :text (%str think))))
           (dolist (tc (llm-protocol::%as-list tcs))
-            (%apply-chat-tool-delta tools tc)))))
-    (values finish usage model)))
+            (%apply-chat-tool-delta tools tc))
+          (let ((refusal (gethash "refusal" delta)))
+            ;; #32: refusal text is the answer's text; the finish becomes :REFUSAL
+            (when (and (stringp refusal) (plusp (length refusal)))
+              (setf refused t)
+              (%write-piece (cons :text refusal) text thinking on-part))))))
+    (values finish usage model refused)))
 
 (defun %assemble-chat-response (text thinking tools finish usage model
                                 requested-model on-part
@@ -219,7 +251,8 @@ sees a call it might run before the condition is handled."
                  (not (%blank-text-p promoted)))
         (setf text-s (%str promoted))
         (%emit-part on-part (make-llm-text-part :text text-s))))
-    (when complete
+    (when (and complete (eq (%stream-finish calls finish) :tool-use))
+      ;; #30: a call cut by the token limit or a filter is not emitted
       (dolist (call calls)
         (%emit-part on-part call)))
     (make-llm-response
@@ -229,7 +262,7 @@ sees a call it might run before the condition is handled."
                          (list (make-llm-text-part :text text-s)))
                     calls)
      :model (or model requested-model)
-     :finish-reason (if calls :tool-use (or finish :stop))
+     :finish-reason (%stream-finish calls finish)
      :usage usage)))
 
 (defun %consume-chat-sse (body on-part requested-model &optional backend)
@@ -249,7 +282,8 @@ some chunk, or `data: [DONE]`:
         (seen-model nil)
         (splitter (and (%inline-think-tags-p backend requested-model)
                        (%make-think-splitter)))
-        (unterminated nil))
+        (unterminated nil)
+        (refused nil))
     (%map-sse
      body
      (lambda (event)
@@ -261,16 +295,19 @@ some chunk, or `data: [DONE]`:
                                           :body (sse-protocol:sse-event-data event)
                                           :model requested-model))
                    ((hash-table-p obj)
-                    (multiple-value-bind (chunk-finish chunk-usage chunk-model)
+                    (multiple-value-bind (chunk-finish chunk-usage chunk-model chunk-refused)
                         (%apply-chat-chunk obj text thinking tools on-part splitter)
                       (when chunk-finish (setf finish chunk-finish))
                       (when chunk-usage (setf usage chunk-usage))
-                      (when chunk-model (setf seen-model chunk-model)))))))))
+                      (when chunk-model (setf seen-model chunk-model))
+                      (when chunk-refused (setf refused t)))))))))
     (when splitter
       (multiple-value-bind (pieces open) (%think-finish splitter)
         (dolist (piece pieces)
           (%write-piece piece text thinking on-part))
         (setf unterminated open)))
+    (when (and refused (or (eq finish :stop) (and (null finish) done)))
+      (setf finish :refusal))
     (let* ((complete (or finish done))
            (response (%assemble-chat-response
                       text thinking tools finish usage seen-model
@@ -324,7 +361,8 @@ some chunk, or `data: [DONE]`:
         (id nil)
         (finish nil)
         (done nil)
-        (chat-style nil))
+        (chat-style nil)
+        (refused nil))
     (%map-sse
      body
      (lambda (event)
@@ -338,11 +376,12 @@ some chunk, or `data: [DONE]`:
                                     :model requested-model))
              ((%chat-chunk-p obj)
               (setf chat-style t)
-              (multiple-value-bind (chunk-finish chunk-usage chunk-model)
+              (multiple-value-bind (chunk-finish chunk-usage chunk-model chunk-refused)
                   (%apply-chat-chunk obj text thinking tools on-part)
                 (when chunk-finish (setf finish chunk-finish))
                 (when chunk-usage (setf usage chunk-usage))
-                (when chunk-model (setf seen-model chunk-model))))
+                (when chunk-model (setf seen-model chunk-model))
+                (when chunk-refused (setf refused t))))
              (t
               (let ((type (%sse-event-type event obj)))
                 (when (gethash "model" obj)
@@ -350,6 +389,13 @@ some chunk, or `data: [DONE]`:
                 (cond
                   ((string-equal type "response.output_text.delta")
                    (let ((delta (%responses-delta obj)))
+                     (when (plusp (length delta))
+                       (write-string delta text)
+                       (%emit-part on-part (make-llm-text-part :text delta)))))
+                  ((string-equal type "response.refusal.delta")
+                   ;; #32: refusal text is the answer's text; the finish becomes :REFUSAL
+                   (let ((delta (%responses-delta obj)))
+                     (setf refused t)
                      (when (plusp (length delta))
                        (write-string delta text)
                        (%emit-part on-part (make-llm-text-part :text delta)))))
@@ -410,7 +456,9 @@ some chunk, or `data: [DONE]`:
     (cond
       ((hash-table-p completed)
        (let ((r (%parse-responses completed (or seen-model requested-model))))
-         (unless emitted-tools
+         (unless (or emitted-tools
+                     ;; #30: a call cut by max_output_tokens is not emitted
+                     (not (eq (llm-response-finish-reason r) :tool-use)))
            (dolist (part (llm-response-tool-calls r))
              (%emit-part on-part part)))
          r))
@@ -423,7 +471,11 @@ some chunk, or `data: [DONE]`:
               (think-s (get-output-stream-string thinking))
               (text-s (get-output-stream-string text))
               (calls (or (reverse emitted-tools) (%tool-acc-parts tools))))
-         (when (and complete (not emitted-tools))
+         (when (and refused (or (eq finish :stop) (null finish)))
+           (setf finish :refusal))
+         (when (and complete (not emitted-tools)
+                    (eq (%stream-finish calls finish) :tool-use))
+           ;; #30: a call cut by the token limit or a filter is not emitted
            (dolist (call calls)
              (%emit-part on-part call)))
          (let ((response
@@ -437,7 +489,7 @@ some chunk, or `data: [DONE]`:
                                       (list (make-llm-text-part :text text-s)))
                                  calls)
                   :model (or seen-model requested-model)
-                  :finish-reason (if calls :tool-use (or finish :stop))
+                  :finish-reason (%stream-finish calls finish)
                   :usage usage)))
            (if complete
                response

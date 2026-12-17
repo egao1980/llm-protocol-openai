@@ -108,6 +108,29 @@ window or NIL (src/errors.lisp). Filled by the first OPENAI-MODEL-CONTEXT-WINDOW
                   :message (format nil "api-key must be a string, NIL, :none or :env, got a ~(~A~)"
                                    (type-of value))))))
 
+(defparameter +openai-api-host+ "api.openai.com"
+  "The one remote host a key read from the environment is sent to (#33).")
+
+(defun %loopback-host-p (host)
+  "T when HOST (a URL host, IPv6 in brackets or not) is localhost or a
+loopback address."
+  (let ((h (string-trim "[]" host)))
+    (or (string-equal h "localhost")
+        (let ((ip (ignore-errors (ip-protocol:parse-ip h))))
+          (and ip (ip-protocol:ip-loopback-p ip))))))
+
+(defun %env-key-allowed-p (base-url)
+  "#33: T when a key read from the environment may go to BASE-URL: https on
++OPENAI-API-HOST+, or any scheme on a loopback host (LM Studio, llama.cpp,
+vLLM on this machine). Elsewhere the caller passes :API-KEY (a key, or :ENV
+for the environment key)."
+  (let* ((uri (ignore-errors (quri:uri base-url)))
+         (host (and uri (quri:uri-host uri)))
+         (scheme (and uri (quri:uri-scheme uri))))
+    (and (stringp host)
+         (or (and (equalp scheme "https") (string-equal host +openai-api-host+))
+             (%loopback-host-p host)))))
+
 (defun %key-secret (value)
   "VALUE (string, SECRET or NIL) as a SECRET, or NIL."
   (let ((v (http-protocol:reveal value)))
@@ -138,33 +161,38 @@ window or NIL (src/errors.lisp). Filled by the first OPENAI-MODEL-CONTEXT-WINDOW
 then the default: :REQUEST-TIMEOUT (OPENAI_TIMEOUT, 600) caps a
 non-streaming request; :STREAM-IDLE-TIMEOUT (OPENAI_STREAM_IDLE_TIMEOUT, 300)
 fails a stream silent that long, with no total cap; :CONNECT-TIMEOUT
-(OPENAI_CONNECT_TIMEOUT, 30). A custom :REQUEST-FN owns its own timeouts."
+(OPENAI_CONNECT_TIMEOUT, 30). A custom :REQUEST-FN owns its own timeouts.
+:API-KEY left out reads OPENAI_API_KEY / LM_API_TOKEN only when the base URL
+is https://api.openai.com or a loopback host (#33); elsewhere pass the key, or
+:ENV to send the environment key there on purpose."
   (check-type prompt-cache-key (or null string))
-  (make-instance 'openai-compat-backend
-                 :prompt-cache-key prompt-cache-key
-                 :request-timeout (%resolve-seconds
-                                   request-timeout request-timeout-p "OPENAI_TIMEOUT"
-                                   +default-openai-request-timeout+ :request-timeout)
-                 :stream-idle-timeout (%resolve-seconds
-                                       stream-idle-timeout stream-idle-timeout-p
-                                       "OPENAI_STREAM_IDLE_TIMEOUT"
-                                       +default-openai-stream-idle-timeout+
-                                       :stream-idle-timeout)
-                 :connect-timeout (%resolve-seconds
-                                   connect-timeout connect-timeout-p
-                                   "OPENAI_CONNECT_TIMEOUT"
-                                   +default-openai-connect-timeout+ :connect-timeout)
-                 :base-url (or base-url (%env "OPENAI_BASE_URL")
-                               +default-openai-base-url+)
-                 :api-key (%resolve-api-key api-key api-key-p "OPENAI_API_KEY" "LM_API_TOKEN")
-                 :default-model (or default-model (%env "OPENAI_MODEL") "gpt-4o-mini")
-                 :embedding-model (or embedding-model (%env "OPENAI_EMBEDDING_MODEL")
-                                      +default-openai-embedding-model+)
-                 :organization (or organization (%env "OPENAI_ORGANIZATION"))
-                 :request-fn request-fn
-                 :model-catalog (if model-catalog-supplied-p
-                                    model-catalog
-                                    (copy-default-model-catalog))))
+  (let ((base-url (or base-url (%env "OPENAI_BASE_URL")
+                      +default-openai-base-url+)))
+    (make-instance 'openai-compat-backend
+                   :prompt-cache-key prompt-cache-key
+                   :request-timeout (%resolve-seconds
+                                     request-timeout request-timeout-p "OPENAI_TIMEOUT"
+                                     +default-openai-request-timeout+ :request-timeout)
+                   :stream-idle-timeout (%resolve-seconds
+                                         stream-idle-timeout stream-idle-timeout-p
+                                         "OPENAI_STREAM_IDLE_TIMEOUT"
+                                         +default-openai-stream-idle-timeout+
+                                         :stream-idle-timeout)
+                   :connect-timeout (%resolve-seconds
+                                     connect-timeout connect-timeout-p
+                                     "OPENAI_CONNECT_TIMEOUT"
+                                     +default-openai-connect-timeout+ :connect-timeout)
+                   :base-url base-url
+                   :api-key (and (or api-key-p (%env-key-allowed-p base-url))
+                                 (%resolve-api-key api-key api-key-p "OPENAI_API_KEY" "LM_API_TOKEN"))
+                   :default-model (or default-model (%env "OPENAI_MODEL") "gpt-4o-mini")
+                   :embedding-model (or embedding-model (%env "OPENAI_EMBEDDING_MODEL")
+                                        +default-openai-embedding-model+)
+                   :organization (or organization (%env "OPENAI_ORGANIZATION"))
+                   :request-fn request-fn
+                   :model-catalog (if model-catalog-supplied-p
+                                      model-catalog
+                                      (copy-default-model-catalog)))))
 
 (defun openai-model-flags (backend model)
   (lookup-model-flags (openai-model-catalog backend) model))
@@ -335,6 +363,8 @@ DELETE without a body)."
                     :headers headers
                     :timeout timeout
                     :want-stream (and want-stream t)
+                    ;; #33: no redirect: the key never follows one to another host
+                    :max-redirects 0
                     (and content (list :content content)))))
     (values (http-protocol:response-status res)
             (cond
@@ -576,7 +606,16 @@ or a part with no inline data (the API takes no audio URL)."
                        (let ((a (llm-tool-call-part-arguments part)))
                          (if (stringp a) a (stack-json:encode a))))))
 
+(defun %wire-tool-result (r)
+  (%ht "role" "tool"
+       "tool_call_id" (llm-tool-result-part-id r)
+       "name" (llm-tool-result-part-name r)
+       "content" (or (llm-tool-result-part-content r) "")))
+
 (defun %wire-turn (turn)
+  "TURN as a list of chat messages: one role tool message per tool-result part
+(#31: a :TOOL turn may hold several, and a :USER turn may carry them), then
+the turn's own message unless it held only tool results."
   (let* ((turn (coerce-turn turn))
          (role (string-downcase (symbol-name (llm-turn-role turn))))
          (texts (remove nil (mapcar #'%wire-part (llm-turn-parts turn))))
@@ -585,27 +624,27 @@ or a part with no inline data (the API takes no audio URL)."
          (thinking (find-if #'llm-thinking-part-p (llm-turn-parts turn))))
     (cond
       ((eq (llm-turn-role turn) :tool)
-       (let ((r (or (first results)
-                    (make-llm-tool-result-part :id nil :content (turn-text turn)))))
-         (%ht "role" "tool"
-              "tool_call_id" (llm-tool-result-part-id r)
-              "name" (llm-tool-result-part-name r)
-              "content" (or (llm-tool-result-part-content r) ""))))
+       (mapcar #'%wire-tool-result
+               (or results
+                   (list (make-llm-tool-result-part :id nil :content (turn-text turn))))))
       (t
-       (let ((content (cond
-                        ((and texts (null (rest texts))
-                              (equal (gethash "type" (first texts)) "text")
-                              (null calls))
-                         (gethash "text" (first texts)))
-                        (texts (map 'vector #'identity texts))
-                        (t ""))))
-         (let ((h (%ht "role" role "content" content)))
-           (when calls
-             (setf (gethash "tool_calls" h)
-                   (map 'vector #'%wire-tool-call calls)))
-           (when thinking
-             (setf (gethash "reasoning_content" h) (llm-thinking-part-text thinking)))
-           h))))))
+       (append
+        (mapcar #'%wire-tool-result results)
+        (when (or texts calls thinking (null results))
+          (let ((content (cond
+                           ((and texts (null (rest texts))
+                                 (equal (gethash "type" (first texts)) "text")
+                                 (null calls))
+                            (gethash "text" (first texts)))
+                           (texts (map 'vector #'identity texts))
+                           (t ""))))
+            (let ((h (%ht "role" role "content" content)))
+              (when calls
+                (setf (gethash "tool_calls" h)
+                      (map 'vector #'%wire-tool-call calls)))
+              (when thinking
+                (setf (gethash "reasoning_content" h) (llm-thinking-part-text thinking)))
+              (list h)))))))))
 
 (defun %wire-tool (tool)
   (cond
@@ -746,7 +785,10 @@ writes. TOTAL-TOKENS is passed through."
                 (if (eq v :null) nil v)))
          (server-thinking (and msg (or (gethash "reasoning_content" msg)
                                        (gethash "thinking" msg))))
-         (server-thinking (if (eq server-thinking :null) nil server-thinking)))
+         (server-thinking (if (eq server-thinking :null) nil server-thinking))
+         (refusal (let ((v (and msg (gethash "refusal" msg))))
+                    ;; #32: message.refusal is the answer's text, finish :REFUSAL
+                    (and (stringp v) (plusp (length v)) v))))
     ;; #18: a leading <think>…</think> in the content is thinking
     (multiple-value-bind (inline-thinking raw-content unterminated)
         (if (%inline-think-tags-p backend requested-model)
@@ -760,8 +802,9 @@ writes. TOTAL-TOKENS is passed through."
              (parts (append
                      (and thinking
                           (list (make-llm-thinking-part :text (%str thinking))))
-                     (and content (not (eq content :null)) (plusp (length (%str content)))
-                          (list (make-llm-text-part :text (%str content))))
+                     (cond ((and content (not (eq content :null)) (plusp (length (%str content))))
+                            (list (make-llm-text-part :text (%str content))))
+                           (refusal (list (make-llm-text-part :text refusal))))
                      (mapcar #'llm-protocol::%coerce-tool-call-part
                              (llm-protocol::%as-list tcs)))))
         (make-llm-response
@@ -769,7 +812,8 @@ writes. TOTAL-TOKENS is passed through."
          :model (or (gethash "model" obj) requested-model)
          :finish-reason (if unterminated
                             :incomplete
-                            (%finish-reason (and choice (gethash "finish_reason" choice))))
+                            (let ((finish (%finish-reason (and choice (gethash "finish_reason" choice)))))
+                              (if (and refusal (eq finish :stop)) :refusal finish)))
          :usage (%usage (and obj (gethash "usage" obj))))))))
 
 (defun %parts-from-items (items)
@@ -787,18 +831,21 @@ writes. TOTAL-TOKENS is passed through."
                          :signature (llm-reasoning-item-signature it))))
                  (llm-function-call-output-item nil))))
 
-(defun %responses-finish (obj items)
+(defun %responses-finish (obj items &optional refused)
+  "#30: an incomplete answer keeps :LENGTH / :CONTENT-FILTER even with a
+function call in it. #32: REFUSED (refusal content) is :REFUSAL."
   (let* ((status (and (hash-table-p obj) (gethash "status" obj)))
          (details (and (hash-table-p obj) (gethash "incomplete_details" obj)))
          (reason (and (hash-table-p details) (gethash "reason" details))))
     (cond
-      ((find-if #'llm-function-call-item-p items) :tool-use)
       ((and (stringp status) (string-equal status "incomplete")
-            (string-equal reason "max_output_tokens"))
+            (equal reason "max_output_tokens"))
        :length)
       ((and (stringp status) (string-equal status "incomplete")
-            (string-equal reason "content_filter"))
+            (equal reason "content_filter"))
        :content-filter)
+      ((find-if #'llm-function-call-item-p items) :tool-use)
+      (refused :refusal)
       (t :stop))))
 
 (defun %coerce-output-item (raw)
@@ -812,15 +859,43 @@ writes. TOTAL-TOKENS is passed through."
           (setf (llm-reasoning-item-signature item) blob))))
     item))
 
+(defun %refusal-text (raw)
+  "#32: the refusal text of a raw Responses message item (its `refusal`
+content parts), or NIL."
+  (let ((content (and (hash-table-p raw) (gethash "content" raw))))
+    (when (and (vectorp content) (not (stringp content)))
+      (let ((texts (loop for c across content
+                         when (and (hash-table-p c)
+                                   (equal (gethash "type" c) "refusal")
+                                   (stringp (gethash "refusal" c)))
+                           collect (gethash "refusal" c))))
+        (and texts (format nil "~{~a~}" texts))))))
+
+(defun %with-refusal-text (item refusal)
+  "ITEM (a message item) with REFUSAL as a text part in place of the empty
+text parts its refusal content became."
+  (when (and refusal (llm-message-item-p item))
+    (setf (llm-message-item-parts item)
+          (append (remove-if (lambda (p)
+                               (and (llm-text-part-p p)
+                                    (zerop (length (or (llm-text-part-text p) "")))))
+                             (llm-message-item-parts item))
+                  (list (make-llm-text-part :text refusal)))))
+  item)
+
 (defun %parse-responses (obj requested-model)
-  (let* ((raw (or (and (hash-table-p obj) (gethash "output" obj)) #()))
-         (items (mapcar #'%coerce-output-item (llm-protocol::%as-list raw))))
+  (let* ((raw (llm-protocol::%as-list
+               (or (and (hash-table-p obj) (gethash "output" obj)) #())))
+         (refusals (mapcar #'%refusal-text raw))
+         (items (mapcar (lambda (r refusal)
+                          (%with-refusal-text (%coerce-output-item r) refusal))
+                        raw refusals)))
     (make-llm-response
      :id (and (hash-table-p obj) (gethash "id" obj))
      :items items
      :parts (%parts-from-items items)
      :model (or (and (hash-table-p obj) (gethash "model" obj)) requested-model)
-     :finish-reason (%responses-finish obj items)
+     :finish-reason (%responses-finish obj items (some #'identity refusals))
      :usage (%usage (and (hash-table-p obj) (gethash "usage" obj))))))
 
 (defun %schema-name (schema)
@@ -856,7 +931,7 @@ writes. TOTAL-TOKENS is passed through."
   (let* ((settings (coerce-settings settings))
          (model (or model (openai-default-model backend)))
          (body (%ht "model" model
-                    "messages" (map 'vector #'%wire-turn (coerce-turns turns))
+                    "messages" (coerce (mapcan #'%wire-turn (coerce-turns turns)) 'vector)
                     "temperature" (and settings (llm-settings-temperature settings))
                     "max_tokens" (%effective-max-tokens backend model settings)
                     "stop" (and settings (llm-settings-stop settings))
