@@ -111,6 +111,10 @@ Responses reasoning items keep their `id` and `encrypted_content` (as `llm-reaso
 
 A reasoning item with no id or signature goes out without those keys; empty text sends `summary: []`.
 
+## 0.11.1
+
+- Uses only llm-protocol's exports (`as-list`, `coerce-tool-call-part`, `invoke-outer-retry`; #32). Needs `llm-protocol` 0.14.0. No behaviour change.
+
 ## Review fixes (0.11.0)
 
 - A streamed `finish_reason: length` / `content_filter` (Responses: `incomplete_details.reason` `max_output_tokens` / `content_filter`) is kept as `:length` / `:content-filter` even when a tool call was under way. The cut call stays in the response but is not passed to `:on-part` (#30). Non-streaming Responses keep it too.

@@ -247,7 +247,7 @@
     ((and (eq method :post) (search "/embeddings" url))
      (let* ((body (stack-json:decode content))
             (input (gethash "input" body))
-            (texts (if (stringp input) (list input) (llm-protocol::%as-list input)))
+            (texts (if (stringp input) (list input) (llm-protocol:as-list input)))
             (dim (or (gethash "dimensions" body) 4))
             (data (loop for text in texts for i from 0
                         collect (%ht "object" "embedding"

@@ -1,9 +1,9 @@
 (defsystem "llm-protocol-openai"
-  :version "0.11.0"
+  :version "0.11.1"
   :description "OpenAI chat/completions + Responses + embeddings + files, batches, audio backend for llm-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "llm-protocol" "0.13.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.5.3") "json-protocol" "json-backend-jzon" (:version "encoding-protocol" "0.7.0")
+  :depends-on ((:version "llm-protocol" "0.14.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.5.3") "json-protocol" "json-backend-jzon" (:version "encoding-protocol" "0.7.0")
                "sse-protocol" "babel" "quri" (:version "ip-protocol" "0.2.0"))
   :properties
   (:cl-repo
@@ -42,6 +42,8 @@
                (:file "reasoning-replay-test")
                ;; 0.11.0 (#30-#33, 2026-12-17 review)
                (:file "review-fixes-test")
+               ;; 0.11.1 (#32)
+               (:file "public-api-test")
                (:static-file "fixtures/responses-reasoning.json"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

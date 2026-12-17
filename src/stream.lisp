@@ -226,7 +226,7 @@ REFUSED is true when the delta carried refusal text (#32)."
                      (plusp (length (%str think))))
             (write-string (%str think) thinking)
             (%emit-part on-part (make-llm-thinking-part :text (%str think))))
-          (dolist (tc (llm-protocol::%as-list tcs))
+          (dolist (tc (llm-protocol:as-list tcs))
             (%apply-chat-tool-delta tools tc))
           (let ((refusal (gethash "refusal" delta)))
             ;; #32: refusal text is the answer's text; the finish becomes :REFUSAL
