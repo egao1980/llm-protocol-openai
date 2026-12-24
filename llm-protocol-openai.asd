@@ -24,7 +24,7 @@
 (defsystem "llm-protocol-openai/tests"
   :depends-on ("llm-protocol-openai" "llm-protocol/capability"
                (:version "http-backend-async" "0.2.25") "event-backend-libuv"
-               "usocket" "bordeaux-threads" "rove")
+               "usocket" "bordeaux-threads" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
