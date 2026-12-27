@@ -111,6 +111,10 @@ Responses reasoning items keep their `id` and `encrypted_content` (as `llm-reaso
 
 A reasoning item with no id or signature goes out without those keys; empty text sends `summary: []`.
 
+## 0.13.0
+
+- `:top-logprobs n` on chat/completions (streaming excluded): sends `logprobs` and `top_logprobs`, fills `llm-response-logprobs` (#45). Needs `llm-protocol` 0.16.0.
+
 ## 0.11.1
 
 - Uses only llm-protocol's exports (`as-list`, `coerce-tool-call-part`, `invoke-outer-retry`; #32). Needs `llm-protocol` 0.14.0. No behaviour change.

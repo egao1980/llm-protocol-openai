@@ -225,6 +225,9 @@ is https://api.openai.com or a loopback host (#33); elsewhere pass the key, or
 (defmethod backend-supports-p ((backend openai-compat-backend) (feature (eql :embeddings)))
   t)
 
+(defmethod backend-supports-p ((backend openai-compat-backend) (feature (eql :logprobs)))
+  t)
+
 (defun %ht (&rest kvs)
   (let ((h (make-hash-table :test 'equal)))
     (loop for (k v) on kvs by #'cddr
@@ -775,6 +778,22 @@ writes. TOTAL-TOKENS is passed through."
        :total-tokens (gethash "total_tokens" obj)
        :cache-read-tokens cached))))
 
+(defun %logprobs (choice)
+  "choices[0].logprobs as LLM-RESPONSE-LOGPROBS. The chosen token is added when
+the alternatives leave it out."
+  (let* ((logprobs (and choice (gethash "logprobs" choice)))
+         (content (and (hash-table-p logprobs) (gethash "content" logprobs))))
+    (flet ((pair (cell) (cons (gethash "token" cell) (gethash "logprob" cell))))
+      (loop for cell in (and (not (eq content :null)) (llm-protocol:as-list content))
+            for chosen = (pair cell)
+            for top = (gethash "top_logprobs" cell)
+            for pairs = (mapcar #'pair (and (not (eq top :null))
+                                            (llm-protocol:as-list top)))
+            collect (sort (if (assoc (car chosen) pairs :test #'equal)
+                              pairs
+                              (cons chosen pairs))
+                          #'> :key #'cdr)))))
+
 (defun %parse-response (obj requested-model &optional backend)
   (let* ((choice (let ((cs (gethash "choices" obj)))
                    (and cs (plusp (length cs)) (elt cs 0))))
@@ -814,7 +833,7 @@ writes. TOTAL-TOKENS is passed through."
                             :incomplete
                             (let ((finish (%finish-reason (and choice (gethash "finish_reason" choice)))))
                               (if (and refusal (eq finish :stop)) :refusal finish)))
-         :usage (%usage (and obj (gethash "usage" obj))))))))
+         :usage (%usage (and obj (gethash "usage" obj))) :logprobs (%logprobs choice))))))
 
 (defun %parts-from-items (items)
   (loop for it in items
@@ -941,6 +960,12 @@ text parts its refusal content became."
                                             (llm-protocol:as-list tools)))
                     "tool_choice" (%wire-tool-choice tool-choice)
                     "prompt_cache_key" (%prompt-cache-key backend settings)
+                    "logprobs"
+                    (if (and settings (llm-settings-top-logprobs settings))
+                        t
+                        :omit)
+                    "top_logprobs"
+                    (and settings (llm-settings-top-logprobs settings))
                     "stream" (if stream t :omit)
                     "stream_options" (if stream (%ht "include_usage" t) :omit))))
     (%apply-settings-extra body settings)
