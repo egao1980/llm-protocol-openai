@@ -79,17 +79,12 @@ ignoring case; NIL for anything else (NIL, numbers, :NULL)."
 ;;; --- HTTP errors -------------------------------------------------------------
 
 (defun %scrub-api-key (backend text)
-  "TEXT with each occurrence of BACKEND's exact API key replaced by
-\"[redacted]\". A key shorter than 8 characters is left alone (it could match
-ordinary words), and anything that is not a string is returned as given."
+  "TEXT without BACKEND's API key, also where it is escaped or cut
+(REDACTION-PROTOCOL:REDACT-KNOWN-SECRETS). Anything that is not a string is
+returned as given."
   (let ((key (and backend (openai-api-key backend))))
-    (if (and (stringp text) (stringp key) (>= (length key) 8) (search key text))
-        (with-output-to-string (out)
-          (loop for start = 0 then (+ hit (length key))
-                for hit = (search key text :start2 start)
-                do (write-string text out :start start :end hit)
-                while hit
-                do (write-string "[redacted]" out)))
+    (if (and (stringp text) key)
+        (redaction-protocol:redact-known-secrets text key)
         text)))
 
 (defun %openai-http-error (backend status &key body message code type retry-after model)

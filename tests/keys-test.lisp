@@ -85,3 +85,23 @@
     (ok (%token-free-p (with-output-to-string (s) (describe b s))))
     (ok (search "headers" (string-downcase bt)))
     (ok (%token-free-p bt))))
+
+(deftest-parametrize openai-key-not-in-errors
+    ;; cl-stack#1357: whole, cut, and escaped
+    ((key said)
+     ("sk-openai-4b8e2f17c9" "bad key sk-openai-4b8e2f17c9")
+     ("sk-openai-4b8e2f17c9" "bad key sk-openai-4b8e***")
+     ("sk/openai+4b8e2f17c9" "bad key sk%2Fopenai%2B4b8e2f17c9"))
+  (let ((err (handler-case
+                 (llm-protocol:generate
+                  (llm-protocol-openai:make-openai-compat-backend
+                   :api-key key :base-url "http://example.invalid/v1"
+                   :request-fn (lambda (method url &key headers content want-stream)
+                                 (declare (ignore method url headers content want-stream))
+                                 (values 401 (format nil "{\"error\":{\"message\":\"~a\"}}" said))))
+                  "hi" :model "local")
+               (llm-protocol:llm-http-error (e) e))))
+    (dolist (text (list (llm-protocol:llm-error-message err) (llm-protocol:llm-http-error-body err)))
+      (ok (search "bad key [REDACTED]" text) text)
+      (ng (search "openai" text))
+      (ng (search "4b8e" text)))))
