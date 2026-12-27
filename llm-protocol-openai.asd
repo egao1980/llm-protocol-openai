@@ -1,9 +1,9 @@
 (defsystem "llm-protocol-openai"
-  :version "0.12.0"
+  :version "0.13.0"
   :description "OpenAI chat/completions + Responses + embeddings + files, batches, audio backend for llm-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "llm-protocol" "0.14.1") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.5.3") (:version "redaction-protocol" "0.1.0") (:version "json-protocol" "0.22.0") (:version "encoding-protocol" "0.7.0")
+  :depends-on ((:version "llm-protocol" "0.16.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.5.3") (:version "redaction-protocol" "0.1.0") (:version "json-protocol" "0.22.0") (:version "encoding-protocol" "0.7.0")
                "sse-protocol" "babel" "quri" (:version "ip-protocol" "0.2.0"))
   :properties
   (:cl-repo
@@ -35,6 +35,7 @@
                (:file "errors-test")
                ;; 0.9.0 (#18, #23)
                (:file "think-tags-test")
+               (:file "logprobs-test")
                (:file "audio-test")
                ;; 0.10.0 (#26)
                (:file "files-test")
