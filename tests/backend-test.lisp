@@ -823,15 +823,22 @@
                 "hi")
                'llm-protocol:llm-http-error)))
 
+(defun %async-http-p ()
+  "False on ABCL: http-backend-async needs sockets with a descriptor."
+  #+abcl nil
+  #-abcl t)
+
 (defmacro %with-async-http (&body body)
   "Bind http-backend-async × libuv like http-parity WITH-PARITY."
-  `(let* ((eb (event-backend-libuv:make-libuv-backend))
-          (el (event-protocol:make-event-loop eb))
-          (http-backend-async:*event-backend-maker* (lambda () eb)))
-     (event-protocol:with-event-backend (eb)
-       (event-protocol:with-event-loop-var (el)
-         (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
-           ,@body)))))
+  `(if (not (%async-http-p))
+       (skip "http-backend-async does not run on this Lisp")
+       (let* ((eb (event-backend-libuv:make-libuv-backend))
+              (el (event-protocol:make-event-loop eb))
+              (http-backend-async:*event-backend-maker* (lambda () eb)))
+         (event-protocol:with-event-backend (eb)
+           (event-protocol:with-event-loop-var (el)
+             (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
+               ,@body))))))
 
 (defun %read-crlf-line (stream)
   (let ((out (make-array 0 :element-type '(unsigned-byte 8)

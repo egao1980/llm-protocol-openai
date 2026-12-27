@@ -8,18 +8,26 @@
 (defun %token-free-p (string)
   (not (or (search +key+ string) (search +env-key+ string))))
 
+(defun %env-settable-p ()
+  (ignore-errors
+    (setf (uiop:getenv "LLM_OPENAI_ENV_PROBE") "1")
+    (equal "1" (uiop:getenv "LLM_OPENAI_ENV_PROBE"))))
+
 (defmacro %with-env ((&rest bindings) &body body)
-  "Bind env vars around BODY. NIL means unset (\"\": %ENV treats it as absent)."
+  "Bind env vars around BODY. NIL means unset (\"\": %ENV treats it as absent).
+A skip where the Lisp cannot set them (ABCL)."
   (let ((saved (gensym)))
-    `(let ((,saved (mapcar (lambda (n) (cons n (uiop:getenv n)))
-                           (list ,@(mapcar #'first bindings)))))
-       (unwind-protect
-            (progn
-              ,@(loop for (name value) in bindings
-                      collect `(setf (uiop:getenv ,name) (or ,value "")))
-              ,@body)
-         (loop for (n . v) in ,saved
-               do (setf (uiop:getenv n) (or v "")))))))
+    `(if (not (%env-settable-p))
+         (skip "this Lisp cannot set environment variables")
+         (let ((,saved (mapcar (lambda (n) (cons n (uiop:getenv n)))
+                               (list ,@(mapcar #'first bindings)))))
+           (unwind-protect
+                (progn
+                  ,@(loop for (name value) in bindings
+                          collect `(setf (uiop:getenv ,name) (or ,value "")))
+                  ,@body)
+             (loop for (n . v) in ,saved
+                   do (setf (uiop:getenv n) (or v ""))))))))
 
 (defun %auth-header (backend)
   (cdr (assoc "authorization" (llm-protocol-openai::%headers backend)

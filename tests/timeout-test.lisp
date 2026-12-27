@@ -151,24 +151,6 @@
                                     :model "local")))
       (ok (equal "late" (llm-protocol:llm-response-text r)) "NIL: no cap"))))
 
-(defmacro %with-env ((&rest bindings) &body body)
-  "Set env vars for BODY; restore (empty = unset for %ENV) after."
-  (let ((olds (loop repeat (length bindings) collect (gensym "OLD"))))
-    `(let ,(loop for (name) in bindings for old in olds
-                 collect `(,old (or (uiop:getenv ,name) "")))
-       (unwind-protect
-            (progn
-              ,@(loop for (name value) in bindings
-                      collect `(setf (uiop:getenv ,name) ,value))
-              ,@body)
-         ,@(loop for (name) in bindings for old in olds
-                 collect `(setf (uiop:getenv ,name) ,old))))))
-
-(defun %env-settable-p ()
-  (ignore-errors
-   (%with-env (("LLM_OPENAI_ENV_PROBE" "1"))
-     (equal "1" (uiop:getenv "LLM_OPENAI_ENV_PROBE")))))
-
 (deftest timeouts-from-the-environment
   (if (%env-settable-p)
       (%check-timeouts-from-env)
